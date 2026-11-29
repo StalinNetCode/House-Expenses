@@ -1,9 +1,7 @@
-/* House Expenses – main app */
+/* House Expenses – main app (backend: Neon, see backend.js) */
 (function () {
   const cfg = window.APP_CONFIG;
-  const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
-    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-  });
+  const sb = window.sb;
   const MONTHS = XlsxExport.MONTHS;
   const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const PALETTE = ['#1f6f54', '#d08c2b', '#3c6fb6', '#b4432f', '#7a5aa6', '#2a9d8f', '#c4577f', '#6b8e23', '#8c6d46', '#4f9fd1',
@@ -75,29 +73,73 @@
   function periodLabel(period) { return period === 'year' ? `Year ${state.year}` : `${MONTH_NAMES[MONTHS.indexOf(period)]} ${state.year}`; }
 
   /* ---------------- auth ---------------- */
-  let signUpMode = false;
+  // Neon Auth calls may resolve with {data, error} or reject – normalise both.
+  async function call(promise) {
+    try {
+      const r = await promise;
+      if (r && r.error) throw r.error;
+      return r && 'data' in r ? r.data : r;
+    } catch (err) {
+      const e = err && err.error ? err.error : err;
+      const out = new Error(e?.message || e?.statusText || 'Something went wrong');
+      out.code = e?.code; out.status = e?.status;
+      throw out;
+    }
+  }
+  let mode = 'signin'; // signin | signup | verify | reset
   function showOnly(id) {
     ['#auth-view', '#denied-view', '#app'].forEach((s) => $(s).classList.toggle('hidden', s !== id));
   }
-  $('#auth-toggle').onclick = () => {
-    signUpMode = !signUpMode;
-    $('#auth-submit').textContent = signUpMode ? 'Create account' : 'Sign in';
-    $('#auth-toggle').textContent = signUpMode ? 'I already have an account' : 'Create an account';
-    $('#auth-password').autocomplete = signUpMode ? 'new-password' : 'current-password';
-  };
+  function setMode(m) {
+    mode = m;
+    $('#auth-password-wrap').classList.toggle('hidden', m === 'verify' || m === 'reset');
+    $('#auth-code-wrap').classList.toggle('hidden', !(m === 'verify' || m === 'reset'));
+    $('#auth-newpw-wrap').classList.toggle('hidden', m !== 'reset');
+    $('#auth-email').readOnly = m === 'verify' || m === 'reset';
+    $('#auth-submit').textContent = { signin: 'Sign in', signup: 'Create account', verify: 'Verify code', reset: 'Set new password' }[m];
+    $('#auth-toggle').textContent = m === 'signin' ? 'Create an account' : 'Back to sign in';
+    $('#auth-forgot').textContent = m === 'verify' ? 'Resend code' : 'Forgot password?';
+    $('#auth-forgot').classList.toggle('hidden', m === 'reset');
+    $('#auth-password').autocomplete = m === 'signup' ? 'new-password' : 'current-password';
+    $('#auth-code').value = '';
+    if (m === 'verify' || m === 'reset') $('#auth-code').focus();
+  }
+  $('#auth-toggle').onclick = () => { setMsg($('#auth-msg'), ''); setMode(mode === 'signin' ? 'signup' : 'signin'); };
   $('#auth-form').onsubmit = async (e) => {
     e.preventDefault();
-    const email = $('#auth-email').value.trim(); const password = $('#auth-password').value;
+    const email = $('#auth-email').value.trim();
+    const password = $('#auth-password').value;
+    const otp = $('#auth-code').value.trim();
     const msg = $('#auth-msg'); const btn = $('#auth-submit');
     busy(btn, true);
     try {
-      if (signUpMode) {
-        const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } });
-        if (error) throw error;
-        if (!data.session) setMsg(msg, 'Check your inbox and confirm your email, then sign in.', 'ok');
-      } else {
-        const { error } = await sb.auth.signInWithPassword({ email, password });
-        if (error) throw error;
+      if (mode === 'signup') {
+        await call(sb.auth.signUp.email({ email, password, name: email.split('@')[0] }));
+        setMode('verify');
+        setMsg(msg, `We emailed a 6-digit code to ${email}. Enter it here.`, 'ok');
+      } else if (mode === 'signin') {
+        try {
+          await call(sb.auth.signIn.email({ email, password }));
+          await startSession();
+        } catch (err) {
+          if (err.status === 403 || /verif/i.test(err.code || err.message)) {
+            setMode('verify');
+            setMsg(msg, `Your email isn't verified yet. We emailed a 6-digit code to ${email}.`, 'ok');
+          } else throw err;
+        }
+      } else if (mode === 'verify') {
+        await call(sb.auth.emailOtp.verifyEmail({ email, otp }));
+        if (!(await currentUser()) && password) await call(sb.auth.signIn.email({ email, password }));
+        if (await currentUser()) { setMsg(msg, ''); await startSession(); }
+        else { setMode('signin'); setMsg(msg, 'Email verified. Please sign in.', 'ok'); }
+      } else if (mode === 'reset') {
+        const newPw = $('#auth-newpw').value;
+        await call(sb.auth.emailOtp.resetPassword({ email, otp, password: newPw }));
+        $('#auth-password').value = newPw;
+        setMode('signin');
+        setMsg(msg, 'Password changed. Signing you in…', 'ok');
+        await call(sb.auth.signIn.email({ email, password: newPw }));
+        await startSession();
       }
     } catch (err) { setMsg(msg, err.message, 'error'); }
     busy(btn, false);
@@ -105,32 +147,40 @@
   $('#auth-forgot').onclick = async () => {
     const email = $('#auth-email').value.trim();
     if (!email) return setMsg($('#auth-msg'), 'Type your email first.', 'error');
-    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
-    setMsg($('#auth-msg'), error ? error.message : 'Password reset email sent.', error ? 'error' : 'ok');
+    try {
+      if (mode === 'verify') {
+        await call(sb.auth.emailOtp.sendVerificationOtp({ email, type: 'email-verification' }));
+        setMsg($('#auth-msg'), 'New code sent.', 'ok');
+      } else {
+        await call(sb.auth.emailOtp.sendVerificationOtp({ email, type: 'forget-password' }));
+        setMode('reset');
+        setMsg($('#auth-msg'), `We emailed a 6-digit code to ${email}. Enter it with your new password.`, 'ok');
+      }
+    } catch (err) { setMsg($('#auth-msg'), err.message, 'error'); }
   };
-  const signOut = async () => { await sb.auth.signOut(); location.reload(); };
+  const signOut = async () => { try { await sb.auth.signOut(); } catch (_) { /* ignore */ } location.reload(); };
   $('#signout').onclick = signOut;
   $('#denied-signout').onclick = signOut;
 
-  sb.auth.onAuthStateChange(async (event, session) => {
-    if (event === 'PASSWORD_RECOVERY') {
-      const pw = prompt('Enter a new password (min 6 characters)');
-      if (pw) { const { error } = await sb.auth.updateUser({ password: pw }); alert(error ? error.message : 'Password updated.'); }
-    }
-    if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'SIGNED_OUT') handleSession(session);
-  });
+  async function currentUser() {
+    try { const d = await call(sb.auth.getSession()); return d && d.user ? d.user : null; }
+    catch (_) { return null; }
+  }
 
   let started = false;
-  async function handleSession(session) {
-    if (!session) { started = false; showOnly('#auth-view'); return; }
+  async function startSession() {
+    const user = await currentUser();
+    if (!user) { started = false; showOnly('#auth-view'); return; }
     if (started) return;
-    state.user = session.user;
+    state.user = user;
     const { data: ok, error } = await sb.rpc('is_member');
-    if (error || !ok) { $('#denied-email').textContent = session.user.email; showOnly('#denied-view'); return; }
+    if (error || !ok) { $('#denied-email').textContent = user.email; showOnly('#denied-view'); return; }
     started = true;
     showOnly('#app');
     await boot();
   }
+  setMode('signin');
+  startSession();
 
   /* ---------------- data ---------------- */
   async function loadLookups() {
