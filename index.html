@@ -212,6 +212,18 @@
   <script src="js/config.js"></script>
   <script src="js/xlsx-export.js"></script>
   <script src="js/receipt.js"></script>
-  <script type="module" src="js/backend.js"></script>
+  <script src="js/backend.js"></script>
+  <script src="js/app.js"></script>
+  <script>
+    // Never leave a blank page: if the app failed to start, show the sign-in card with the error.
+    setTimeout(function () {
+      var views = ['auth-view', 'denied-view', 'app'].map(function (id) { return document.getElementById(id); });
+      if (views.every(function (v) { return v.classList.contains('hidden'); })) {
+        views[0].classList.remove('hidden');
+        var m = document.getElementById('auth-msg');
+        if (m && !m.textContent) { m.textContent = 'The app could not start. Please refresh the page; if it keeps happening, tell Stalin.'; m.className = 'msg error'; }
+      }
+    }, 8000);
+  </script>
 </body>
 </html>

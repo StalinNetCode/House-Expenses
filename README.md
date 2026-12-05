@@ -18,7 +18,7 @@ A small web app (GitHub Pages + Neon) for tracking household expenses.
 index.html          app shell
 css/styles.css
 js/config.js        Neon Auth + Data API URLs (data is protected by RLS)
-js/backend.js       Neon client (auth, data, file storage)
+js/backend.js       Neon client in plain fetch (auth, data, file storage)
 js/app.js           UI, data, charts, PDF, sharing
 js/xlsx-export.js   template-preserving Excel writer/reader (JSZip)
 js/receipt.js       OCR + receipt parsing
