@@ -18,6 +18,7 @@
   const state = {
     user: null, year: new Date().getFullYear(), month: MONTHS[new Date().getMonth()],
     categories: [], people: [], expenses: [], allYears: [], receiptFile: null, ocrText: '', charts: {},
+    items: [], itemsMode: false, receiptTotal: null, receiptHeader: '', learned: {},
   };
 
   /* ---------------- helpers ---------------- */
@@ -190,6 +191,8 @@
     ]);
     state.categories = (c.data || []).map((x) => x.name);
     state.people = (p.data || []).map((x) => x.name);
+    const l = await sb.from('item_categories').select('item_key,category').limit(10000);
+    state.learned = Object.fromEntries((l.data || []).map((x) => [x.item_key, x.category]));
   }
   async function loadYear() {
     const { data, error } = await sb.from('expenses').select('*')
@@ -263,7 +266,8 @@
   $('#receipt-clear').onclick = clearReceipt;
 
   function clearReceipt() {
-    state.receiptFile = null; state.ocrText = '';
+    state.receiptFile = null; state.ocrText = ''; state.items = []; state.receiptTotal = null;
+    setItemsMode(false);
     $('#receipt-preview').classList.add('hidden'); $('#ocr-raw-wrap').classList.add('hidden'); $('#ocr-status').classList.add('hidden');
     updateReceiptNote();
   }
@@ -291,11 +295,18 @@
       state.ocrText = text;
       $('#ocr-raw').textContent = text; $('#ocr-raw-wrap').classList.remove('hidden');
       const r = Receipt.parseReceipt(text);
-      if (r.date) { $('#f-date').value = r.date; $('#f-sheet').value = sheetFor(r.date); ensureSheetOption(sheetFor(r.date)); }
+      if (r.date) { $('#f-date').value = r.date; ensureSheetOption(sheetFor(r.date)); }
       if (r.total != null) $('#f-amount').value = r.total.toFixed(2);
       if (r.category && state.categories.includes(r.category)) $('#f-category').value = r.category;
       if (r.remarks) $('#f-remarks').value = r.remarks;
-      $('#ocr-text').textContent = `Found ${r.total != null ? gbp(r.total) : 'no total'}${r.date ? ' on ' + r.date.split('-').reverse().join('/') : ''}${r.store ? ' at ' + r.store : ''}. Please check before saving.`;
+      state.receiptTotal = r.total;
+      state.items = (r.items || []).map((it) => {
+        const cat = Receipt.categorise(it.name, state.categories, state.learned, r.category);
+        return { name: it.name, amount: it.amount, category: cat, suggested: cat };
+      });
+      setItemsMode(state.items.length > 0);
+      $('#ocr-text').textContent = `Found ${r.total != null ? gbp(r.total) : 'no total'}${r.date ? ' on ' + r.date.split('-').reverse().join('/') : ''}${r.store ? ' at ' + r.store : ''}` +
+        (state.items.length ? `, ${state.items.length} item${state.items.length > 1 ? 's' : ''}.` : '.') + ' Please check before saving.';
       $('#ocr-bar').style.width = '100%';
     } catch (err) {
       $('#ocr-text').textContent = 'Could not read the receipt automatically (' + err.message + '). Please type the details.';
@@ -306,8 +317,91 @@
       $('#f-sheet').insertAdjacentHTML('beforeend', `<option value="${sheet}">${sheet}</option>`);
     }
     $('#f-sheet').value = sheet;
+    $('#f-sheet-label').textContent = sheet;
   }
   $('#f-date').onchange = (e) => { if (e.target.value) ensureSheetOption(sheetFor(e.target.value)); };
+  $('#f-sheet').onchange = (e) => { $('#f-sheet-label').textContent = e.target.value; };
+  $('#f-sheet-change').onclick = () => $('#f-sheet-wrap').classList.toggle('hidden');
+
+  /* ----- receipt items (one photo -> several lines, one per category) ----- */
+  function setItemsMode(on) {
+    state.itemsMode = on && state.items.length > 0;
+    $('#items-panel').classList.toggle('hidden', !state.itemsMode);
+    $('#single-fields').classList.toggle('hidden', state.itemsMode);
+    $('#items-remarks-hint').classList.toggle('hidden', !state.itemsMode);
+    if (state.itemsMode) renderItems();
+  }
+  $('#items-off').onclick = () => setItemsMode(false);
+  $('#item-add').onclick = () => {
+    state.items.push({ name: '', amount: 0, category: state.categories[0], suggested: null });
+    renderItems();
+    const rows = $$('#items-list .i-name'); rows[rows.length - 1].focus();
+  };
+  function renderItems() {
+    const catOpts = (sel) => state.categories.map((c) => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
+    $('#items-list').innerHTML = state.items.map((it, i) => `
+      <div class="item-row" data-i="${i}">
+        <input class="i-name" value="${esc(it.name)}" placeholder="Item" aria-label="Item name">
+        <select class="i-cat" aria-label="Category">${catOpts(it.category)}</select>
+        <input class="i-amt" inputmode="decimal" value="${Number(it.amount).toFixed(2)}" aria-label="Price">
+        <button type="button" class="i-del" title="Remove item" aria-label="Remove item">×</button>
+      </div>`).join('');
+    renderItemsSummary();
+  }
+  $('#items-list').addEventListener('input', (e) => {
+    const row = e.target.closest('.item-row'); if (!row) return;
+    const it = state.items[Number(row.dataset.i)];
+    if (e.target.classList.contains('i-name')) it.name = e.target.value;
+    if (e.target.classList.contains('i-amt')) it.amount = Number(String(e.target.value).replace(/[£,]/g, '')) || 0;
+    if (e.target.classList.contains('i-cat')) it.category = e.target.value;
+    renderItemsSummary();
+  });
+  $('#items-list').addEventListener('change', (e) => {
+    if (!e.target.classList.contains('i-cat')) return;
+    state.items[Number(e.target.closest('.item-row').dataset.i)].category = e.target.value;
+    renderItemsSummary();
+  });
+  $('#items-list').addEventListener('click', (e) => {
+    if (!e.target.classList.contains('i-del')) return;
+    state.items.splice(Number(e.target.closest('.item-row').dataset.i), 1);
+    if (!state.items.length) setItemsMode(false); else renderItems();
+  });
+  function groupedItems() {
+    const g = new Map();
+    for (const it of state.items) {
+      if (!(it.amount > 0)) continue;
+      if (!g.has(it.category)) g.set(it.category, []);
+      g.get(it.category).push(it);
+    }
+    return [...g.entries()].map(([category, its]) => ({
+      category, items: its, amount: Math.round(its.reduce((a, b) => a + b.amount, 0) * 100) / 100,
+    }));
+  }
+  function renderItemsSummary() {
+    const groups = groupedItems();
+    const total = groups.reduce((a, g) => a + g.amount, 0);
+    let html = `<b>Will save ${groups.length} line${groups.length === 1 ? '' : 's'}:</b>` +
+      groups.map((g) => `<div class="line"><span>${esc(g.category)} <span class="muted">(${g.items.length} item${g.items.length > 1 ? 's' : ''})</span></span><b>${gbp(g.amount)}</b></div>`).join('');
+    if (state.receiptTotal != null) {
+      const diff = Math.round((state.receiptTotal - total) * 100) / 100;
+      html += Math.abs(diff) < 0.01
+        ? `<div class="ok">✓ Matches the receipt total ${gbp(state.receiptTotal)}</div>`
+        : `<div class="warn">Items add up to ${gbp(total)} but the receipt total is ${gbp(state.receiptTotal)} (${diff > 0 ? gbp(diff) + ' missing' : gbp(-diff) + ' too much'}). Fix an amount or add the missing item.</div>`;
+    }
+    $('#items-summary').innerHTML = html;
+  }
+  /** Remarks: store details + every item on the receipt, cut to fit. */
+  function itemsRemarks(header) {
+    const MAX = 250;
+    const names = state.items.filter((it) => it.name.trim() && it.amount > 0).map((it) => it.name.trim());
+    let out = header ? header + ': ' : '';
+    for (let i = 0; i < names.length; i++) {
+      const piece = (i ? ', ' : '') + names[i];
+      if ((out + piece).length > MAX - 2) { out += '…'; break; }
+      out += piece;
+    }
+    return out.trim() || null;
+  }
 
   function resetForm() {
     state.editing = null;
@@ -341,7 +435,8 @@
     $('#form-title').textContent = 'Edit expense';
     $('#f-save').textContent = 'Update expense';
     $('#f-cancel').classList.remove('hidden');
-    state.receiptFile = null;
+    state.receiptFile = null; state.items = [];
+    setItemsMode(false);
     $('#receipt-preview').classList.add('hidden');
     updateReceiptNote();
     goTo('add');
@@ -359,6 +454,7 @@
   $('#expense-form').onsubmit = async (ev) => {
     ev.preventDefault();
     const msg = $('#form-msg'); const btn = $('#f-save');
+    if (state.itemsMode && !$('#f-id').value) return saveItems(msg, btn);
     const amt = parseAmount($('#f-amount').value);
     if (!amt) return setMsg(msg, 'Enter a valid price, e.g. 12.50 or 32.9+23.41', 'error');
     const sheet = $('#f-sheet').value;
@@ -394,6 +490,42 @@
     } catch (err) { setMsg(msg, err.message, 'error'); }
     busy(btn, false);
   };
+  async function saveItems(msg, btn) {
+    const groups = groupedItems();
+    if (!groups.length) return setMsg(msg, 'Add at least one item with a price.', 'error');
+    if (state.items.some((it) => it.amount > 0 && !it.name.trim())) return setMsg(msg, 'Give every item a name.', 'error');
+    const sheet = $('#f-sheet').value;
+    const remarks = itemsRemarks($('#f-remarks').value.trim());
+    busy(btn, true, 'Saving…');
+    try {
+      const receipt_path = state.receiptFile ? await uploadReceipt(state.receiptFile, sheet) : null;
+      let order = await nextSortOrder(sheet);
+      const rows = groups.map((g) => ({
+        sheet_name: sheet, expense_date: $('#f-date').value, category: g.category, amount: g.amount,
+        amount_formula: g.items.length > 1 ? g.items.map((it) => it.amount.toFixed(2)).join('+') : null,
+        purchased_by: $('#f-person').value, remarks, receipt_path, ocr_text: state.ocrText || null, sort_order: order++,
+      }));
+      const { error } = await sb.from('expenses').insert(rows);
+      if (error) throw error;
+      // remember the chosen category for each item name, so the same item is sorted automatically next time
+      const learn = state.items.filter((it) => it.name.trim() && it.amount > 0)
+        .map((it) => ({ item_key: Receipt.itemKey(it.name), category: it.category }))
+        .filter((r) => r.item_key.length >= 3);
+      if (learn.length) {
+        const uniq = Object.values(Object.fromEntries(learn.map((r) => [r.item_key, r])));
+        await sb.from('item_categories').upsert(uniq, { onConflict: 'item_key' });
+        for (const r of uniq) state.learned[r.item_key] = r.category;
+      }
+      toast(`Saved ${rows.length} line${rows.length > 1 ? 's' : ''} to ${sheet}`);
+      setMsg(msg, '');
+      resetForm();
+      if (Number(sheet.slice(-4)) !== state.year) { state.year = Number(sheet.slice(-4)); renderPeriodSelects(); }
+      state.month = sheet.slice(0, 3);
+      await refresh();
+      renderMonthChips();
+    } catch (err) { setMsg(msg, err.message, 'error'); }
+    busy(btn, false);
+  }
   async function nextSortOrder(sheet) {
     const { data } = await sb.from('expenses').select('sort_order').eq('sheet_name', sheet).order('sort_order', { ascending: false }).limit(1);
     return data && data.length ? data[0].sort_order + 1 : 4;

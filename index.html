@@ -83,14 +83,25 @@
             <input type="hidden" id="f-id">
             <div class="row">
               <label>Date<input type="date" id="f-date" required></label>
-              <label>Month sheet<select id="f-sheet" required></select></label>
+              <label>Purchased by<select id="f-person" required></select></label>
             </div>
-            <div class="row">
-              <label>Category<select id="f-category" required></select></label>
-              <label>Price (£)<input type="text" inputmode="decimal" id="f-amount" placeholder="0.00 or 32.9+23.41" required></label>
+            <p class="sheet-line">Goes to sheet <b id="f-sheet-label"></b> <span class="muted">(from the date)</span> <button type="button" class="link" id="f-sheet-change">change</button></p>
+            <label id="f-sheet-wrap" class="hidden">Month sheet<select id="f-sheet" required></select></label>
+
+            <div id="items-panel" class="items-panel hidden">
+              <div class="items-head"><h3>Items on the receipt</h3><button type="button" class="link" id="items-off">Save as one line instead</button></div>
+              <p class="muted small">Check each item's category. One line is saved per category, all linked to this receipt.</p>
+              <div class="items-list" id="items-list"></div>
+              <button type="button" class="link" id="item-add">+ Add item</button>
+              <div class="items-summary" id="items-summary"></div>
             </div>
-            <label>Purchased by<select id="f-person" required></select></label>
+
+            <div class="row" id="single-fields">
+              <label>Category<select id="f-category"></select></label>
+              <label>Price (£)<input type="text" inputmode="decimal" id="f-amount" placeholder="0.00 or 32.9+23.41"></label>
+            </div>
             <label>Remarks / details<input type="text" id="f-remarks" placeholder="e.g. Card: ALDI|Tonbridge"></label>
+            <p class="hint muted hidden" id="items-remarks-hint">The receipt's item names are added to the remarks automatically.</p>
             <p class="hint muted" id="f-receipt-note"></p>
             <div class="actions">
               <button type="button" class="btn ghost hidden" id="f-cancel">Cancel edit</button>

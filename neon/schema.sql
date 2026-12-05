@@ -64,3 +64,9 @@ create policy members_all on public.expenses for all to authenticated using ((se
 create policy members_all on public.files for all to authenticated using ((select public.is_member())) with check ((select public.is_member()));
 
 grant select, insert, update, delete on all tables in schema public to authenticated;
+
+-- Remembered item → category choices from receipts (so the same item is sorted automatically next time)
+create table public.item_categories (item_key text primary key, category text not null, updated_at timestamptz not null default now());
+alter table public.item_categories enable row level security;
+create policy members_all on public.item_categories for all to authenticated using ((select public.is_member())) with check ((select public.is_member()));
+grant select, insert, update, delete on public.item_categories to authenticated;
